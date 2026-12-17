@@ -18,6 +18,10 @@ on:
         description: 'users tsv file'
         required: true
         default: 'u_svc.tsv'
+      list:
+        description: 'candidate list file'
+        required: true
+        default: 'rockyou_rem.txt'
       threads:
         description: 'OMP threads'
         required: true
@@ -64,9 +68,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: prepare
+        env:
+          LIST: ${{ inputs.list }}
         run: |
           chmod +x avx2crack_fast
-          echo "selftest: $(./avx2crack_fast --selftest || true)"
           if [ "$(./avx2crack_fast --selftest 2>/dev/null)" != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" ]; then
             echo "binary failed selftest, rebuilding"
             sudo apt-get update -qq
@@ -74,18 +79,19 @@ jobs:
             gcc -O3 -mavx2 -fopenmp -o avx2crack_fast avx2crack_fast.c -lcrypto
             echo "rebuilt selftest: $(./avx2crack_fast --selftest)"
           fi
-          ldd avx2crack_fast || true
-          gunzip -kf rockyou_rem.txt.gz
-          wc -l rockyou_rem.txt
-          md5sum rockyou_rem.txt
+          if [ "$LIST" = "rockyou_rem.txt" ]; then gunzip -kf rockyou_rem.txt.gz; fi
+          ls -la "$LIST"
+          wc -l "$LIST"
+          md5sum "$LIST"
           nproc
       - name: crack
         env:
           TSV: ${{ inputs.tsv }}
+          LIST: ${{ inputs.list }}
           THREADS: ${{ inputs.threads }}
         run: |
-          echo "JOB i=${{ matrix.i }} skip=${{ matrix.skip }} limit=${{ matrix.limit }} tsv=$TSV threads=$THREADS start=$(date -u +%FT%TZ)"
-          OMP_NUM_THREADS=$THREADS ./avx2crack_fast "$TSV" rockyou_rem.txt all ${{ matrix.skip }} ${{ matrix.limit }} > crack.log 2>&1
+          echo "JOB i=${{ matrix.i }} skip=${{ matrix.skip }} limit=${{ matrix.limit }} tsv=$TSV list=$LIST threads=$THREADS start=$(date -u +%FT%TZ)"
+          OMP_NUM_THREADS=$THREADS ./avx2crack_fast "$TSV" "$LIST" all ${{ matrix.skip }} ${{ matrix.limit }} > crack.log 2>&1
           echo "EXIT=$? end=$(date -u +%FT%TZ)"
           tail -n 3 crack.log
           echo "===FOUND==="
