@@ -1,0 +1,98 @@
+name: crack
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: 'first candidate index'
+        required: true
+        default: '9000000'
+      step:
+        description: 'candidates per job'
+        required: true
+        default: '150000'
+      jobs:
+        description: 'number of matrix jobs'
+        required: true
+        default: '20'
+      tsv:
+        description: 'users tsv file'
+        required: true
+        default: 'u_svc.tsv'
+      threads:
+        description: 'OMP threads'
+        required: true
+        default: '4'
+      tag:
+        description: 'run tag'
+        required: false
+        default: 'crack'
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - id: gen
+        name: build matrix
+        env:
+          START: ${{ inputs.start }}
+          STEP: ${{ inputs.step }}
+          JOBS: ${{ inputs.jobs }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          start = int(os.environ['START']); step = int(os.environ['STEP']); jobs = int(os.environ['JOBS'])
+          inc = [{"i": i, "skip": start + i * step, "limit": step} for i in range(jobs)]
+          m = json.dumps({"include": inc}, separators=(',', ':'))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write("matrix=" + m + "\n")
+          print("jobs", jobs, "start", start, "step", step, "last_end", start + jobs * step)
+          PY
+
+  crack:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 40
+      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: prepare
+        run: |
+          chmod +x avx2crack_fast
+          echo "selftest: $(./avx2crack_fast --selftest || true)"
+          if [ "$(./avx2crack_fast --selftest 2>/dev/null)" != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" ]; then
+            echo "binary failed selftest, rebuilding"
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libssl-dev
+            gcc -O3 -mavx2 -fopenmp -o avx2crack_fast avx2crack_fast.c -lcrypto
+            echo "rebuilt selftest: $(./avx2crack_fast --selftest)"
+          fi
+          ldd avx2crack_fast || true
+          gunzip -kf rockyou_rem.txt.gz
+          wc -l rockyou_rem.txt
+          md5sum rockyou_rem.txt
+          nproc
+      - name: crack
+        env:
+          TSV: ${{ inputs.tsv }}
+          THREADS: ${{ inputs.threads }}
+        run: |
+          echo "JOB i=${{ matrix.i }} skip=${{ matrix.skip }} limit=${{ matrix.limit }} tsv=$TSV threads=$THREADS start=$(date -u +%FT%TZ)"
+          OMP_NUM_THREADS=$THREADS ./avx2crack_fast "$TSV" rockyou_rem.txt all ${{ matrix.skip }} ${{ matrix.limit }} > crack.log 2>&1
+          echo "EXIT=$? end=$(date -u +%FT%TZ)"
+          tail -n 3 crack.log
+          echo "===FOUND==="
+          grep -E "^FOUND " crack.log || true
+      - name: summary
+        if: always()
+        run: |
+          echo "===FOUND_FINAL==="
+          grep -E "^FOUND " crack.log || echo "no found line"
+          grep -E "^users=|^DONE " crack.log || true
